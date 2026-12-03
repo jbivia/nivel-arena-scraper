@@ -9,6 +9,8 @@ certifi==2026.10.23
 # rather than left to float as a transitive dependency of requests.
 urllib3==2.8.0
 beautifulsoup4==4.15.0
+# Pin Beautiful Soup’s transitive dependency above its vulnerable releases.
+soupsieve==4.1.4
 opencv-python-headless==5.0.0.93
 # 2.5 dropped Python 3.11; pyproject.toml's floor is 3.12 for exactly that
 # reason, so this can stay on the newest series.
