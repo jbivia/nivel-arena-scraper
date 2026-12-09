@@ -246,9 +246,9 @@ def main(argv=None):
     except (DatabaseNotConfigured, CatalogueTableMissing) as exc:
         log.error("%s", exc)
         return 2
-    except psycopg.OperationalError as exc:
-        # The URL is in the exception text on some failures; keep it out of logs.
-        log.error("Could not connect to PostgreSQL: %s", str(exc).strip().splitlines()[0])
+    except psycopg.OperationalError:
+        # libpq diagnostics can include connection parameters, including passwords.
+        log.error("Could not connect to PostgreSQL. Check SCRAPER_DATABASE_URL and database availability.")
         return 2
 
     with scraper:

@@ -42,6 +42,7 @@ DOWNLOAD_CHUNK_SIZE = 65536
 # 8 MB never refuses a real response while keeping a hostile one from being
 # read into memory in full.
 MAX_HTML_BYTES = 8 * 1024 * 1024
+MAX_ROBOTS_BYTES = 512 * 1024
 
 # Charset out of a Content-Type header, e.g. 'text/html; charset=utf-8'.
 _CHARSET_RE = re.compile(r"charset=([\w.:-]+)", re.IGNORECASE)
@@ -63,6 +64,37 @@ DEFAULT_RETRY = Retry(
 DEFAULT_USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36"
 )
+
+
+class BoardAdapter(HTTPAdapter):
+    """Check every prepared request, including intermediate redirect hops."""
+
+    def __init__(self, base_url):
+        super().__init__(max_retries=DEFAULT_RETRY)
+        self.origin = urlparse(base_url)
+
+    def send(self, request, **kwargs):
+        target = urlparse(request.url)
+        if target.netloc.lower() != self.origin.netloc.lower() or (
+            self.origin.scheme == "https" and target.scheme != "https"
+        ):
+            raise OffHostRedirect("Request leaves the configured board origin")
+
+        response = super().send(request, **kwargs)
+        if response.is_redirect:
+            # Requests otherwise buffers the entire intermediate body before following Location.
+            response.close()
+            response._content = b""  # noqa: SLF001 - Requests' Response has no public content setter.
+        return response
+
+
+def _bounded_body(response, limit):
+    body = bytearray()
+    for chunk in response.iter_content(chunk_size=DOWNLOAD_CHUNK_SIZE):
+        if len(body) + len(chunk) > limit:
+            raise ResponseTooLarge(f"Response body exceeded {limit} bytes")
+        body.extend(chunk)
+    return bytes(body)
 
 
 class BoardClient:
@@ -89,7 +121,7 @@ class BoardClient:
         self.downloads_dir.mkdir(parents=True, exist_ok=True)
 
         self.session = requests.Session()
-        adapter = HTTPAdapter(max_retries=DEFAULT_RETRY)
+        adapter = BoardAdapter(self.base_url)
         self.session.mount("http://", adapter)
         self.session.mount("https://", adapter)
         self.session.headers.update(
@@ -126,18 +158,16 @@ class BoardClient:
         parser = RobotFileParser()
         robots_url = f"{self.base_url}/robots.txt"
         try:
-            response = self.session.get(robots_url, timeout=REQUEST_TIMEOUT)
-        except requests.RequestException as exc:
-            log.warning("Could not fetch %s (%s); proceeding without robots rules.", robots_url, exc)
-            return None
-
-        if response.status_code >= 400:
-            log.info(
-                "No robots.txt at %s (HTTP %s); no crawl restrictions.", robots_url, response.status_code
-            )
-            parser.parse([])
-        else:
-            parser.parse(response.text.splitlines())
+            with self.session.get(robots_url, stream=True, timeout=REQUEST_TIMEOUT) as response:
+                if response.status_code in {404, 410}:
+                    parser.parse([])
+                else:
+                    response.raise_for_status()
+                    body = _bounded_body(response, MAX_ROBOTS_BYTES)
+                    parser.parse(body.decode("utf-8-sig", errors="replace").splitlines())
+        except (requests.RequestException, OffHostRedirect, ResponseTooLarge) as exc:
+            log.warning("Cannot safely read robots.txt (%s); pausing this crawl.", exc)
+            parser.disallow_all = True
         return parser
 
     def may_fetch(self, url):
@@ -167,20 +197,13 @@ class BoardClient:
             if final_host != self.base_host:
                 raise OffHostRedirect(f"{url} redirected off-host to {response.url}")
 
-            body = bytearray()
-            for chunk in response.iter_content(chunk_size=DOWNLOAD_CHUNK_SIZE):
-                body += chunk
-                if len(body) > MAX_HTML_BYTES:
-                    raise ResponseTooLarge(f"{url} body exceeded {MAX_HTML_BYTES} bytes")
-
+            body = _bounded_body(response, MAX_HTML_BYTES)
             declared = _CHARSET_RE.search(response.headers.get("Content-Type", ""))
 
         # Handed over as bytes: requests decodes an undeclared text/* body as
         # ISO-8859-1 per the HTTP spec, which would mangle the Korean this board
         # is written in. BeautifulSoup reads the meta charset instead.
-        return BeautifulSoup(
-            bytes(body), "html.parser", from_encoding=declared.group(1) if declared else None
-        )
+        return BeautifulSoup(body, "html.parser", from_encoding=declared.group(1) if declared else None)
 
     def list_page_url(self, page):
         return f"{self.base_url}/bbs/board.php?bo_table={self.board_id}&page={page}"
@@ -212,17 +235,21 @@ class BoardClient:
 
     # --- downloading ------------------------------------------------------
 
-    def reserve_filename(self, filename):
-        """Return an unused path for ``filename``, suffixing -01..-99 on clash."""
-        filepath = self.downloads_dir / filename
-        if not filepath.exists():
-            return filepath
+    def _reserve_download(self, filename):
+        """Own a sibling .part file before checking or publishing its final name."""
+        target = self.downloads_dir / filename
+        for index in range(100):
+            candidate = target if index == 0 else target.with_stem(f"{target.stem}-{index:02d}")
+            tmp_path = candidate.with_name(candidate.name + ".part")
+            try:
+                handle = tmp_path.open("xb")
+            except FileExistsError:
+                continue
+            if not candidate.exists(follow_symlinks=False):
+                return candidate, tmp_path, handle
 
-        for i in range(1, 100):
-            candidate = self.downloads_dir / f"{filepath.stem}-{i:02d}{filepath.suffix}"
-            if not candidate.exists():
-                log.info("Duplicate found. Saving %s as %s", filename, candidate.name)
-                return candidate
+            handle.close()
+            tmp_path.unlink()
 
         log.error("No available filename for %s after 99 attempts.", filename)
         return None
@@ -232,17 +259,17 @@ class BoardClient:
         if not self.may_fetch(img_url):
             return None
 
-        filepath = self.reserve_filename(filename)
-        if filepath is None:
+        if Path(filename).name != filename or filename in {"", ".", ".."}:
+            raise ValueError("Expected a single filename")
+
+        log.info("Downloading %s -> %s", img_url, filename)
+        try:
+            download = self.session.get(img_url, stream=True, timeout=REQUEST_TIMEOUT)
+        except OffHostRedirect as exc:
+            log.error("Refusing image request: %s", exc)
             return None
 
-        log.info("Downloading %s -> %s", img_url, filepath.name)
-        # Redirects are followed, but the final host must still be the board's:
-        # over plaintext HTTP a hop can be injected, and we will not stream an
-        # unbounded body from wherever it points.
-        with self.session.get(
-            img_url, stream=True, timeout=REQUEST_TIMEOUT, allow_redirects=True
-        ) as response:
+        with download as response:
             response.raise_for_status()
 
             final_host = urlparse(response.url).netloc
@@ -262,13 +289,14 @@ class BoardClient:
                 )
                 return None
 
-            # Stream to a sibling .part file and rename only on success, so an
-            # interrupted download never leaves a truncated .jpg behind that a
-            # later run would mistake for a completed one.
-            tmp_path = filepath.with_name(filepath.name + ".part")
+            slot = self._reserve_download(filename)
+            if slot is None:
+                return None
+            filepath, tmp_path, handle = slot
             written = 0
+            published = False
             try:
-                with tmp_path.open("wb") as handle:
+                with handle:
                     for chunk in response.iter_content(chunk_size=DOWNLOAD_CHUNK_SIZE):
                         if not chunk:
                             continue
@@ -286,8 +314,10 @@ class BoardClient:
                     return None
 
                 tmp_path.replace(filepath)
+                published = True
             finally:
-                tmp_path.unlink(missing_ok=True)
+                if not published:
+                    tmp_path.unlink(missing_ok=True)
 
         time.sleep(1)
         return filepath.name

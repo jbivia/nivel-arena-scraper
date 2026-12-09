@@ -73,8 +73,72 @@ def stub_request(scraper, response):
     scraper.board.session.request = lambda *a, **kw: response
 
 
+class TestBoardTransport:
+    @pytest.mark.parametrize(
+        ("location", "allowed"),
+        [("/cards", True), ("https://other.example/cards", False), ("http://board.example/cards", False)],
+    )
+    def test_only_allowed_redirects_reach_transport(self, tmp_path, monkeypatch, location, allowed):
+        urls = []
+
+        def send(adapter, request, **kwargs):
+            urls.append(request.url)
+            response = requests.Response()
+            response.url = request.url
+            response.request = request
+            if len(urls) == 1:
+                response.status_code = 302
+                response.headers["Location"] = location
+                response.raw = io.BytesIO(b"unused redirect body")
+            else:
+                response.status_code = 200
+                response.raw = io.BytesIO(b"<p>done</p>")
+            return response
+
+        monkeypatch.setattr(board_client.HTTPAdapter, "send", send)
+        board = board_client.BoardClient(
+            "https://board.example", "cards", downloads_dir=tmp_path, obey_robots=False
+        )
+        try:
+            if allowed:
+                assert board.fetch_soup("GET", "https://board.example/list").p.string == "done"
+                assert urls == ["https://board.example/list", "https://board.example/cards"]
+            else:
+                with pytest.raises(board_client.OffHostRedirect):
+                    board.fetch_soup("GET", "https://board.example/list")
+                assert urls == ["https://board.example/list"]
+        finally:
+            board.close()
+
+    @pytest.mark.parametrize(
+        ("status", "body", "allowed"),
+        [
+            (200, b"User-agent: *\nDisallow: /", False),
+            (200, b"x" * 33, False),
+            (404, b"", True),
+            (503, b"", False),
+        ],
+    )
+    def test_robots_policy(self, tmp_path, monkeypatch, status, body, allowed):
+        monkeypatch.setattr(board_client, "MAX_ROBOTS_BYTES", 32)
+        monkeypatch.setattr(requests.Session, "get", lambda *a, **kw: FakeResponse(status=status, body=body))
+        board = board_client.BoardClient("https://board.example", "cards", downloads_dir=tmp_path)
+        try:
+            assert board.may_fetch("https://board.example/cards") is allowed
+        finally:
+            board.close()
+
+
 class TestConnectionConfig:
     """These need no database: they cover the paths taken before one is opened."""
+
+    def test_connection_errors_do_not_log_driver_credentials(self, monkeypatch, caplog):
+        def fail(*args, **kwargs):
+            raise nikke_cli.psycopg.OperationalError("invalid connection string: password=log-marker")
+
+        monkeypatch.setattr(nikke_cli, "NivelArenaScraper", fail)
+        assert nikke_cli.main([]) == 2
+        assert "log-marker" not in caplog.text
 
     def test_missing_url_is_a_clear_error(self, tmp_path, monkeypatch):
         monkeypatch.delenv(DATABASE_URL_ENV, raising=False)
@@ -426,6 +490,13 @@ class TestDownloadImage:
         stub_get(scraper, FakeResponse())
         assert scraper.board.download_image("http://example.test/a.jpg", "BT06-001.jpg") == "BT06-001.jpg"
         assert (scraper.board.downloads_dir / "BT06-001.jpg").read_bytes() == JPEG_BODY
+
+    def test_preserves_another_download_in_progress(self, scraper):
+        partial = scraper.board.downloads_dir / "BT06-001.jpg.part"
+        partial.write_bytes(b"unfinished")
+        stub_get(scraper, FakeResponse())
+        assert scraper.board.download_image("http://example.test/a.jpg", "BT06-001.jpg") == "BT06-001-01.jpg"
+        assert partial.read_bytes() == b"unfinished"
 
     def test_deduplicates_existing_filename(self, scraper):
         (scraper.board.downloads_dir / "BT06-001.jpg").write_bytes(b"old")
