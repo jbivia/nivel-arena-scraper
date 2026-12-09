@@ -1,14 +1,18 @@
-"""Repoint history rows at the files they were actually saved as.
-
-Needs the downloads directory but no network: this is a reconciliation between
-what the database says and what is on disk, so it takes a path rather than the
-board client.
-"""
+"""Reconcile legacy scrape history with the downloaded card images."""
 
 import logging
-import re
+from collections import defaultdict
 
 log = logging.getLogger("scraper")
+
+
+def _matching_card_ids(filename):
+    """A variant can also be the literal card ID of a different history row."""
+    stem = filename.removesuffix(".jpg")
+    yield stem
+    base, separator, suffix = stem.rpartition("-")
+    if separator and len(suffix) == 2 and suffix.isdecimal():
+        yield base
 
 
 class RepairFilenames:
@@ -28,24 +32,27 @@ class RepairFilenames:
         """
         rows = self.history.all_entries()
 
-        on_disk = {p.name for p in self.downloads_dir.glob("*.jpg")}
+        on_disk = {p.name for p in self.downloads_dir.glob("*.jpg") if p.is_file()}
         claimed = {name for _, _, name in rows if name in on_disk}
 
-        repaired, ambiguous, unresolved = 0, 0, 0
+        available = defaultdict(set)
+        for name in on_disk - claimed:
+            for card_id in _matching_card_ids(name):
+                available[card_id].add(name)
+
+        ambiguous, unresolved = 0, 0
         updates = []
         for wr_id, card_id, image_filename in rows:
             if image_filename in on_disk:
                 continue
 
-            pattern = re.compile(rf"^{re.escape(card_id)}(-\d{{2}})?\.jpg$")
-            candidates = sorted(n for n in on_disk - claimed if pattern.match(n))
-
+            candidates = available.get(card_id, ())
             if len(candidates) == 1:
-                new_name = candidates[0]
+                new_name = next(iter(candidates))
                 log.info("Repair wr_id %s: %r -> %r", wr_id, image_filename, new_name)
                 updates.append((new_name, wr_id))
-                claimed.add(new_name)
-                repaired += 1
+                for matching_id in _matching_card_ids(new_name):
+                    available[matching_id].remove(new_name)
             elif len(candidates) > 1:
                 log.warning("wr_id %s (%s): %d candidates, leaving alone.", wr_id, card_id, len(candidates))
                 ambiguous += 1
@@ -56,6 +63,7 @@ class RepairFilenames:
         if not dry_run:
             self.history.repoint_filenames(updates)
 
+        repaired = len(updates)
         log.info(
             "%s: %d repaired, %d ambiguous, %d unresolved (of %d rows).",
             "Dry run" if dry_run else "Repair complete",
