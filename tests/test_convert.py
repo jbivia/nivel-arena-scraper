@@ -114,6 +114,21 @@ class TestCornerRadius:
         assert corner_radius(background, (0, 0, 369, 514)) == 6
 
 
+class TestUnmixWhite:
+    def test_only_partial_pixels_are_corrected(self):
+        image = np.array([[[1, 2, 3], [0, 191, 255], [4, 5, 6]]], dtype=np.uint8)
+        original = image.copy()
+        alpha = np.array([[0, 128, 255]], dtype=np.uint8)
+
+        result = png_converter.unmix_white(image, alpha)
+
+        assert result.dtype == np.uint8
+        np.testing.assert_array_equal(image, original)
+        np.testing.assert_array_equal(result[0, 0], original[0, 0])
+        np.testing.assert_array_equal(result[0, 2], original[0, 2])
+        np.testing.assert_allclose(result[0, 1], [0, 128, 255], atol=1)
+
+
 class TestProcessImage:
     def test_makes_white_border_transparent(self, dirs):
         downloads, processed = dirs

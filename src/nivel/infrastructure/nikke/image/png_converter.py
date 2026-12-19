@@ -32,7 +32,6 @@ import logging
 import cv2
 import numpy as np
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 log = logging.getLogger("convert")
 
 IMAGE_SUFFIXES = {".jpg", ".jpeg"}
@@ -135,9 +134,6 @@ def find_card_rects(background):
 
     rows = _card_spans(background.mean(axis=1), int(height * MIN_SPAN_RATIO))
     cols = _card_spans(background.mean(axis=0), int(width * MIN_SPAN_RATIO))
-    if not rows or not cols:
-        return []
-
     return [(x0, y0, x1, y1) for (x0, x1) in cols for (y0, y1) in rows]
 
 
@@ -212,10 +208,11 @@ def unmix_white(bgr, alpha):
     if not partial.any():
         return bgr
 
-    out = bgr.astype(np.float32)
+    out = bgr.copy()
+    edge = bgr[partial].astype(np.float32)
     a = (alpha[partial].astype(np.float32) / 255.0)[:, None]
-    out[partial] = (out[partial] - (1.0 - a) * 255.0) / a
-    return np.clip(out, 0, 255).astype(np.uint8)
+    out[partial] = np.clip((edge - (1.0 - a) * 255.0) / a, 0, 255).astype(np.uint8)
+    return out
 
 
 def process_image(file_path, output_dir):
@@ -297,11 +294,12 @@ def collect_inputs(downloads_dir, output_dir, force=False):
 
     selected = {}
     for path in candidates:
-        if path.stat().st_size > MAX_INPUT_BYTES:
+        size = path.stat().st_size
+        if size > MAX_INPUT_BYTES:
             log.warning(
                 "Skipping %s: %d bytes exceeds the %d byte limit.",
                 path.name,
-                path.stat().st_size,
+                size,
                 MAX_INPUT_BYTES,
             )
             continue
