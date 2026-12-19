@@ -1,0 +1,12 @@
+# Keep local credentials, downloaded images and Git history out of the build context.
+*
+!Containerfile
+!requirements.lock
+!main.py
+!convert_to_png.py
+!src/
+**/__pycache__/
+**/.env*
+**/*.json
+**/*.pem
+**/*.key

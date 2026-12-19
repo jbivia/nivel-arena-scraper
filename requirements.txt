@@ -7,7 +7,7 @@ requests==2.34.2
 certifi==2026.11.20
 # Imported directly by main.py for the retry policy, so pinned explicitly
 # rather than left to float as a transitive dependency of requests.
-urllib3==2.8.0
+urllib3==2.8.1
 beautifulsoup4==4.15.0
 # Pin Beautiful Soup’s transitive dependency above its vulnerable releases.
 soupsieve==4.1.4
