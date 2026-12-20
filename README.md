@@ -343,7 +343,15 @@ make repair-db        # preview the changes
 make repair-db-apply  # write them
 ```
 
-Rows whose `card_id` matches more than one on-disk variant are reported and left untouched rather than guessed at.
+Check the preview before applying it. The repair indexes JPG files once and considers
+rows in text order by `wr_id`. An existing valid filename stays assigned. A missing
+filename is replaced only if exactly one unclaimed file matches the card ID, either
+literally or with a two-digit suffix such as `-01`. The same file cannot be claimed
+again under the other form of its name.
+
+The summary counts proposed changes, ambiguous rows (several candidates) and
+unresolved rows (no candidate). The last two groups are left unchanged. Stop active
+downloads while comparing the preview with the applied result.
 
 ## Security Notes
 

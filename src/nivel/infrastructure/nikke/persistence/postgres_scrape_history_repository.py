@@ -40,7 +40,10 @@ class PostgresScrapeHistoryRepository(ScrapeHistoryRepository):
         )
 
     def all_entries(self):
-        return self._conn.execute("SELECT wr_id, card_id, image_filename FROM scraped_cards").fetchall()
+        # A preview and a later apply must consider competing rows in the same order.
+        return self._conn.execute(
+            "SELECT wr_id, card_id, image_filename FROM scraped_cards ORDER BY wr_id"
+        ).fetchall()
 
     def downloaded_entries(self, limit=None):
         """Every download as ``(wr_id, image_filename)``, oldest write-ID first."""

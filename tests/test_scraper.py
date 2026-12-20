@@ -643,6 +643,23 @@ class TestRepairFilenames:
         ).fetchone()[0]
         assert stored == "source_hash_abc.jpg"
 
+    def test_variant_cannot_be_claimed_again_as_a_literal_card_id(self, scraper):
+        (scraper.board.downloads_dir / "BT06-037-01.jpg").write_bytes(JPEG_BODY)
+        scraper.history.mark_as_scraped("1066", "BT06-037-01", "b.jpg")
+        scraper.history.mark_as_scraped("1065", "BT06-037", "a.jpg")
+
+        assert scraper.repair.execute(dry_run=True) == (1, 0, 1)
+        assert scraper.repair.execute(dry_run=False) == (1, 0, 1)
+        assert scraper.history.all_entries() == [
+            ("1065", "BT06-037", "BT06-037-01.jpg"),
+            ("1066", "BT06-037-01", "b.jpg"),
+        ]
+
+    def test_ignores_directory_with_jpg_suffix(self, scraper):
+        (scraper.board.downloads_dir / "BT06-037.jpg").mkdir()
+        scraper.history.mark_as_scraped("1065", "BT06-037", "missing.jpg")
+        assert scraper.repair.execute(dry_run=False) == (0, 0, 1)
+
     def test_leaves_ambiguous_variants_alone(self, scraper):
         (scraper.board.downloads_dir / "BT06-037.jpg").write_bytes(JPEG_BODY)
         (scraper.board.downloads_dir / "BT06-037-01.jpg").write_bytes(JPEG_BODY)
