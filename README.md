@@ -351,12 +351,13 @@ The target site has **no HTTPS listener**, so all traffic is necessarily plainte
 
 - Downloads are capped at 32 MB and rejected unless the `Content-Type` is `image/*` and the body starts with the JPEG magic bytes.
 - HTML responses are streamed and capped at 8 MB rather than read whole, and decoded from the declared charset (or the page's own `meta`) so a Korean page is never silently mangled.
-- Redirects to a host other than the configured board are refused — for image downloads, list pages and the AJAX detail endpoint alike.
+- Every request, including each redirect and the robots.txt fetch, is checked against the configured board before connecting. HTTPS boards also reject a downgrade to HTTP. Redirect bodies are discarded.
+- The robots.txt limit is 512 KiB. A missing file (404 or 410) permits crawling. If the file cannot be retrieved safely, the scraper pauses the crawl.
 - Card IDs are sanitized before becoming filenames, so a hostile page cannot write outside `downloads/`.
 - All HTTP calls carry connect and read timeouts, as does the PostgreSQL connect.
 - Database credentials are environment-only, never a CLI flag, and the connection URL is redacted before it reaches a log line.
 - Everything scraped from the site reaches the database as a bound parameter; no SQL is built by string interpolation.
-- Images are streamed to a `.part` file and renamed only on success, so an interrupted run cannot leave a truncated JPG that a later run mistakes for complete.
+- Each download exclusively creates a sibling `.part` file before writing. Concurrent runs choose distinct filenames, and only a completed download is renamed to JPG.
 - The container runs as a non-root user with a read-only root filesystem, all capabilities dropped, `no-new-privileges`, and memory and PID limits. OpenCV's native decoders are the largest attack surface in the pipeline; `OPENCV_IO_MAX_IMAGE_PIXELS` bounds them further, and a decode it rejects is caught rather than taking the worker process down.
 - `.env` carries the database password, so `make setup` gives it mode `600` on every run rather than leaving it world-readable.
 
